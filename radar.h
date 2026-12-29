@@ -15,6 +15,7 @@ int radarSetAntenna(const char *arg);
 
 void radarInit(void);
 void radarShow(void);
+int radarWait(void); // milliseconds until radarShow() has something to do
 void radarCleanup(void);
 
 #endif

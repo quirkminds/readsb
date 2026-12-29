@@ -53,6 +53,7 @@
 
 #include "ais_charset.h"
 #include "readsb.h"
+#include "radar.h"
 
 #include <assert.h>
 #include <sys/socket.h>
@@ -6570,7 +6571,7 @@ void modesNetPeriodicWork(void) {
         }
     }
     if (Modes.radar) {
-        wait_ms = imin(wait_ms, 50); // react to the keyboard
+        wait_ms = imin(wait_ms, radarWait());
     }
     #ifdef NO_EVENT_FD
     wait_ms = imin(wait_ms, 100); // no event_fd, limit sleep to 100 ms

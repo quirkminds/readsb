@@ -1414,7 +1414,7 @@ static void backgroundTasks(int64_t now) {
 
     // Refresh screen when in interactive mode
     static int64_t next_interactive;
-    if (Modes.interactive && now > next_interactive) {
+    if (Modes.interactive && (Modes.radar || now > next_interactive)) { // the radar has its own timing
         interactiveShowData();
         next_interactive = now + 42;
     }
