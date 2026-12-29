@@ -73,7 +73,7 @@ void radarCleanup() {}
 #define REFRESH_MS 200
 #define SWEEP_REFRESH_MS 100
 #define SWEEP_MS 6000 // one turn
-#define SWEEP_TAIL 100.0 // degrees
+#define SWEEP_TAIL 120.0 // degrees
 #define SWEEP_LEVELS 16 // fewer levels: fewer characters to send
 #define MAX_PLANES 512
 #define PANEL_MIN 34
@@ -132,7 +132,7 @@ static const struct rgb textColors[] = {
     { 60, 225, 185 }, { 255, 175, 175 }, { 210, 170, 255 }, { 230, 185, 90 }, { 150, 220, 250 }, { 130, 215, 130 } };
 
 static const struct rgb baseColor = { 11, 15, 20 };
-static const struct rgb sweepColor = { 26, 128, 114 };
+static const struct rgb sweepColor = { 135, 155, 175 };
 static const struct rgb barColor = { 24, 32, 41 }; // header and footer
 static const struct rgb selectColor = { 38, 56, 76 };
 
@@ -720,7 +720,7 @@ static void flushLines(const char *const *symbols, int color) {
         struct cell *c = &cells[i];
         if (lines[i] && !c->trail) {
             strcpy(c->ch, symbols[lines[i]]);
-            c->fg = mix(textColors[color], textColors[C_TEXT], 0.4 * sweepGlow(i % W, i / W));
+            c->fg = mix(textColors[color], textColors[C_TEXT], 0.25 * sweepGlow(i % W, i / W));
         }
     }
     memset(lines, 0, W * H);
@@ -803,7 +803,7 @@ static void drawTrails() {
     for (int row = 0; row < viewRows; row++) {
         for (int x = 0; x < viewCols; x++) {
             pixels[row * 2 * viewCols + x] = pixels[(row * 2 + 1) * viewCols + x] =
-                mix(baseColor, sweepColor, 0.6 * sweepGlow(x, row + 1));
+                mix(baseColor, sweepColor, 0.28 * sweepGlow(x, row + 1));
         }
     }
     for (int i = 0; i < R.withPos; i++) {
