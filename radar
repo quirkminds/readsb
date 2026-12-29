@@ -106,11 +106,18 @@ connect() {
     # goes to the background after asking for the password
     ssh -f -N -M -S "$socket" -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 \
         -L "127.0.0.1:$port:127.0.0.1:$PORT" -- "$host" || die "No he podido conectar con $host por SSH."
-    # also when the window is closed
-    trap 'ssh -S "$socket" -O exit -- "$host" 2>/dev/null' EXIT
-    trap 'exit 1' HUP TERM
-    ./viewadsb --radar --net-connector "127.0.0.1,$port,beast_in" "$@"
-    exit
+    # close the connection when the radar ends, also if the window was closed.
+    # exec keeps the process id, job control keeps Ctrl-C away from the loop
+    set -m
+    (
+        trap '' HUP
+        while kill -0 $$ 2>/dev/null; do
+            sleep 1
+        done
+        ssh -S "$socket" -O exit -- "$host"
+    ) </dev/null >/dev/null 2>&1 &
+    set +m
+    exec ./viewadsb --radar --net-connector "127.0.0.1,$port,beast_in" "$@"
 }
 
 start_receiver() {
