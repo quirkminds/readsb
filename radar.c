@@ -73,6 +73,8 @@ void radarCleanup() {}
 
 #define REFRESH_MS 200 // aircraft data
 #define FRAME_MS 16 // sweep, slower if the terminal doesn't keep up
+#define FRAMES_AHEAD 3 // sent but not shown yet, more would add delay on a slow connection
+#define KEY_SHOWN 0x7001 // the terminal has processed a frame
 #define SWEEP_MS 6000 // one turn
 #define SWEEP_TAIL 120.0 // degrees
 #define SWEEP_LEVELS 16 // fewer levels: fewer characters to send
@@ -366,6 +368,10 @@ static void writeAll(const char *p, size_t len) {
 
 // Send the characters that changed. curses can't show more than 256 colors here,
 // it is only used for the keyboard and to set up the terminal.
+static int framesAhead;
+static int64_t lastShown; // last answer of the terminal, 0: it never answered
+static int64_t lastSent;
+
 static void flushCells() {
     static char *buf;
     static size_t alloc;
@@ -426,8 +432,11 @@ static void flushCells() {
         at = i + 1;
     }
     if (started) {
-        p = safe_snprintf(p, end, "\033[0m\033[?7h\033[?2026l");
+        p = safe_snprintf(p, end, "\033[0m\033[?7h\033[?2026l\033[5n");
         writeAll(buf, p - buf);
+        // 5n: status report, the answer tells that everything before has arrived
+        framesAhead++;
+        lastSent = mstime();
     }
 }
 
@@ -1673,6 +1682,7 @@ void radarInit(void) {
     nonl();
     keypad(stdscr, TRUE);
     nodelay(stdscr, TRUE);
+    define_key("\033[0n", KEY_SHOWN);
     set_escdelay(50);
     curs_set(0);
     initColors();
@@ -1681,6 +1691,9 @@ void radarInit(void) {
     R.active = 1;
     atexit(radarCleanup); // restore the terminal on every way out
     captureLogs();
+    writeAll("\033[5n", 4);
+    framesAhead = 1;
+    lastSent = mstime();
 }
 
 void radarCleanup(void) {
@@ -1688,6 +1701,15 @@ void radarCleanup(void) {
         return;
     }
     R.active = 0;
+    // answers that arrive later would show up in the shell
+    for (int i = 0; i < 300 && lastShown && framesAhead > 0; i++) {
+        int key = getch();
+        framesAhead -= key == KEY_SHOWN;
+        if (key == ERR) {
+            msleep(10);
+        }
+    }
+    flushinp();
     endwin();
     releaseLogs();
     sfree(cells);
@@ -1730,6 +1752,23 @@ static void checkSize() {
 }
 
 static int64_t nextFrame;
+static int firstAnswer = 1; // still waiting for it
+static int redraw; // a key was pressed while the terminal was busy
+
+// Wait for the terminal instead of filling the buffers of the connection.
+// Not all terminals answer, and an answer can get lost: go on after a while.
+static int terminalBusy(int64_t now) {
+    // the first question was sent by radarInit(), wait for its answer before drawing
+    if (lastShown ? framesAhead < FRAMES_AHEAD : !firstAnswer) {
+        return 0;
+    }
+    if (now < lastSent || now - lastSent > (lastShown ? 10 * SECONDS : 1 * SECONDS)) {
+        framesAhead = 0;
+        firstAnswer = 0;
+        return 0;
+    }
+    return 1;
+}
 
 void radarShow(void) {
     if (!R.active) {
@@ -1739,6 +1778,11 @@ void radarShow(void) {
     int key;
     int pressed = 0;
     while ((key = getch()) != ERR) {
+        if (key == KEY_SHOWN) {
+            framesAhead = imax(0, framesAhead - 1);
+            lastShown = mstime();
+            continue;
+        }
         pressed = 1;
         handleKey(key);
     }
@@ -1747,9 +1791,12 @@ void radarShow(void) {
     if (nextFrame - now > REFRESH_MS * 5) {
         nextFrame = now; // the clock was set back
     }
-    if (!pressed && now < nextFrame) {
+    if (terminalBusy(now) || (!pressed && now < nextFrame)) {
+        redraw |= pressed;
         return;
     }
+    pressed |= redraw;
+    redraw = 0;
     R.sweep = now % SWEEP_MS * 360.0 / SWEEP_MS;
 
     checkSize();
@@ -1789,6 +1836,9 @@ void radarShow(void) {
 
 // milliseconds until there is something to draw
 int radarWait(void) {
+    if (lastShown ? framesAhead >= FRAMES_AHEAD : firstAnswer) {
+        return 5; // the answer comes from the keyboard input
+    }
     return (int) imax(1, imin(50, nextFrame - mstime()));
 }
 
