@@ -52,6 +52,7 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "readsb.h"
+#include "radar.h"
 
 #ifndef DISABLE_INTERACTIVE
 #include <curses.h>
@@ -97,6 +98,11 @@ void interactiveInit() {
     if (!Modes.interactive)
         return;
 
+    if (Modes.radar) {
+        radarInit();
+        return;
+    }
+
     initscr();
     clear();
     refresh();
@@ -104,7 +110,9 @@ void interactiveInit() {
 }
 
 void interactiveCleanup(void) {
-    if (Modes.interactive) {
+    if (Modes.radar) {
+        radarCleanup();
+    } else if (Modes.interactive) {
         endwin();
     }
 }
@@ -163,6 +171,11 @@ static int compareAlt(const void *p1, const void *p2) {
 }
 
 void interactiveShowData(void) {
+    if (Modes.radar) {
+        radarShow();
+        return;
+    }
+
     static int64_t next_update;
     static int64_t next_clear;
     int64_t now = mstime();

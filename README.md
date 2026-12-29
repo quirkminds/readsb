@@ -52,6 +52,37 @@ Receiving beast data (beast_in);
 --net-connector 192.168.2.28,30005,beast_in
 ```
 
+### Terminal radar
+
+`--radar` replaces the interactive table with a radar view. You are in the center, the rings show the distance,
+and the purple outline shows how far the antenna has reached in each direction.
+
+To keep receiving when an SSH session ends, run the receiver on its own and open the radar as a separate program:
+
+```
+./readsb --device-type rtlsdr --gain auto --net --net-bind-address 127.0.0.1 --net-bo-port 30005
+./viewadsb --radar --lat 40.4168 --lon -3.7038 --antenna-heading 120
+```
+
+`--antenna-heading` is the direction shown by a compass (magnetic north), append `T` for true north.
+The radar uses 24 bit color if `COLORTERM=truecolor` is set, otherwise 256 colors. SSH usually doesn't pass this variable on,
+in that case start it with `COLORTERM=truecolor ./viewadsb --radar`.
+
+Location and heading can also be entered while the radar is running. The measured reach is not saved to disk.
+
+| Key | Action |
+|---|---|
+| `p` | enter location |
+| `b` | enter compass heading of the antenna |
+| left / right | turn the antenna heading by 1 degree |
+| `o` | north up / antenna up |
+| up / down | select aircraft, `Esc` to deselect |
+| `u` | aviation / metric / imperial units |
+| `+` `-` `a` | zoom in / out / automatic |
+| `c` | show or hide the reach outline |
+| `r` | measure the reach from zero |
+| `q` | quit |
+
 ### BeastReduce output
 
 Selectively forwards beast messages if the received data hasn't been forwarded in the last 125 ms (or `--net-beast-reduce-interval`).

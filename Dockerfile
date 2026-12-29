@@ -30,7 +30,7 @@ RUN \
     --mount=type=bind,from=builder,source=/,target=/builder/ \
     apt-get update && \
     apt-get -y install --no-install-recommends \
-    librtlsdr0 libncurses6 zlib1g libzstd1 && \
+    librtlsdr0 libncursesw6 zlib1g libzstd1 && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* && \
     mkdir -p /run/readsb && \

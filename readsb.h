@@ -795,6 +795,7 @@ struct _Modes
     int8_t beast_set_noforward_timestamp;
     int8_t quiet; // Suppress stdout
     int8_t interactive; // Interactive mode
+    int8_t radar; // Interactive mode: radar view instead of the table
     int8_t stats_range_histo; // Collect/show a range histogram?
     int8_t outline_json; // write a range outline json file
     int8_t onlyaddr; // Print only ICAO addresses
@@ -1267,6 +1268,8 @@ enum {
     OptInteractive,
     OptNoInteractive,
     OptInteractiveTTL,
+    OptRadar,
+    OptAntennaHeading,
     OptRaw,
     OptPreambleThreshold,
     OptModeAc,
@@ -1437,6 +1440,7 @@ extern "C"
 
     // Provided by readsb.c & viewadsb.c
     void receiverPositionChanged (float lat, float lon, float alt);
+    void setUserLocation (double lat, double lon);
 
 // --filter-DF selects DF 0..31 through Modes.filterDFbitset. Messages without a DF
 // (sbs_in) and Mode A/C, whose msgtype is outside that range, are filtered too when

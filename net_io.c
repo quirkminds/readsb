@@ -6569,6 +6569,9 @@ void modesNetPeriodicWork(void) {
             wait_ms = 1000;
         }
     }
+    if (Modes.radar) {
+        wait_ms = imin(wait_ms, 50); // react to the keyboard
+    }
     #ifdef NO_EVENT_FD
     wait_ms = imin(wait_ms, 100); // no event_fd, limit sleep to 100 ms
     #endif

@@ -54,6 +54,7 @@
 #include <sched.h>
 #include "readsb.h"
 #include "help.h"
+#include "radar.h"
 
 #include <sys/time.h>
 #include <sys/resource.h>
@@ -120,6 +121,22 @@ static void adjustUserLocationAccuracy(int verbose) {
     }
     if (verbose >= VERBOSE) {
         fprintf(stderr, "Using lat: %.6f, lon: %.6f (location accuracy: %s)\n", Modes.fUserLat, Modes.fUserLon, accString);
+    }
+}
+
+static void updateUserLocationRef() {
+    Modes.userLocationRef = Modes.userLocationValid && Modes.maxRange != 0 && Modes.maxRange < 1852 * 800;
+}
+
+// receiver location entered while running
+void setUserLocation(double lat, double lon) {
+    Modes.fUserLat = lat;
+    Modes.fUserLon = lon;
+    Modes.userLocationValid = 1;
+    adjustUserLocationAccuracy(SILENT);
+    updateUserLocationRef();
+    if (Modes.json_dir) {
+        free(writeJsonToFile(Modes.json_dir, "receiver.json", generateReceiverJson()).buffer); // location changed
     }
 }
 
@@ -1804,6 +1821,21 @@ static error_t parse_opt(int key, char *arg, struct argp_state *state) {
         case OptInteractiveTTL:
             Modes.interactive_display_ttl = (int64_t) (1000 * atof(arg));
             break;
+        case OptRadar:
+#ifdef DISABLE_INTERACTIVE
+            fprintf(stderr, "--radar is not available, this build has interactive mode disabled\n");
+            return ARGP_ERR_UNKNOWN;
+#endif
+            Modes.radar = 1;
+            Modes.interactive = 1;
+            Modes.quiet = 1;
+            break;
+        case OptAntennaHeading:
+            if (radarSetAntenna(arg)) {
+                fprintf(stderr, "--antenna-heading: expected degrees from 0 to 360, got: %s\n", arg);
+                return ARGP_ERR_UNKNOWN;
+            }
+            break;
         case OptLat:
             sfree(Modes.latString);
             Modes.latString = strdup(arg);
@@ -2713,7 +2745,7 @@ static void configAfterParse() {
     }
 
     // check if we can use the user location as a reference
-    Modes.userLocationRef = Modes.userLocationValid && Modes.maxRange != 0 && Modes.maxRange < 1852 * 800;
+    updateUserLocationRef();
     //fprintf(stderr, "userLocationRef %d\n", Modes.userLocationRef);
 
     if (Modes.position_persistence < Modes.json_reliable) {
