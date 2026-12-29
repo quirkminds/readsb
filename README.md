@@ -83,6 +83,7 @@ Location and heading can also be entered while the radar is running. The measure
 | `u` | aviation / metric / imperial units |
 | `+` `-` `a` | zoom in / out / automatic |
 | `c` | show or hide the reach outline |
+| `s` | show or hide the turning sweep, it is only decoration |
 | `r` | measure the reach from zero |
 | `q` | quit |
 

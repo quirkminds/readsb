@@ -71,6 +71,10 @@ void radarCleanup() {}
 #include <sys/ioctl.h>
 
 #define REFRESH_MS 200
+#define SWEEP_REFRESH_MS 100
+#define SWEEP_MS 6000 // one turn
+#define SWEEP_TAIL 100.0 // degrees
+#define SWEEP_LEVELS 16 // fewer levels: fewer characters to send
 #define MAX_PLANES 512
 #define PANEL_MIN 34
 #define PANEL_MAX 46
@@ -120,7 +124,7 @@ struct rgb {
 };
 
 static const struct rgb textColors[] = {
-    [C_TEXT] = { 226, 232, 236 }, [C_DIM] = { 128, 142, 150 }, [C_RING] = { 46, 100, 94 }, [C_CROSS] = { 78, 145, 137 },
+    [C_TEXT] = { 226, 232, 236 }, [C_DIM] = { 128, 142, 150 }, [C_RING] = { 40, 102, 96 }, [C_CROSS] = { 78, 145, 137 },
     [C_COVER] = { 190, 156, 255 },
     [C_ANTENNA] = { 255, 208, 80 }, [C_GOOD] = { 98, 214, 140 }, [C_BAD] = { 255, 105, 97 },
     // aircraft
@@ -128,6 +132,7 @@ static const struct rgb textColors[] = {
     { 60, 225, 185 }, { 255, 175, 175 }, { 210, 170, 255 }, { 230, 185, 90 }, { 150, 220, 250 }, { 130, 215, 130 } };
 
 static const struct rgb baseColor = { 11, 15, 20 };
+static const struct rgb sweepColor = { 26, 128, 114 };
 static const struct rgb barColor = { 24, 32, 41 }; // header and footer
 static const struct rgb selectColor = { 38, 56, 76 };
 
@@ -175,6 +180,8 @@ static struct {
     int units;
     int antennaUp;
     int hideCoverage;
+    int hideSweep;
+    double sweep; // degrees on screen
     int autoZoom;
     int step; // index into ringSteps
     uint32_t selected;
@@ -655,6 +662,23 @@ static void fitZoom() {
     }
 }
 
+static int sweepActive() {
+    return !R.hideSweep && R.colors > 8 && Modes.userLocationValid;
+}
+
+// Brightness the sweep leaves on a character, 0 to 1.
+// Only decoration: the antenna doesn't turn, it receives from all directions at once.
+static double sweepGlow(int x, int row) {
+    double dx = x + 0.5 - viewCx;
+    double dy = row * 2 - 1 - viewCy;
+    if (!sweepActive() || hypot(dx, dy) > viewRad) {
+        return 0;
+    }
+    double lag = wrap360(R.sweep - atan2(dx, -dy) * 180 / M_PI);
+    double glow = fmax(0, 1 - lag / SWEEP_TAIL);
+    return round(glow * glow * SWEEP_LEVELS) / SWEEP_LEVELS;
+}
+
 enum { UP = 1, RIGHT = 2, DOWN = 4, LEFT = 8 };
 
 static void linkCells(int x0, int y0, int x1, int y1) {
@@ -696,7 +720,7 @@ static void flushLines(const char *const *symbols, int color) {
         struct cell *c = &cells[i];
         if (lines[i] && !c->trail) {
             strcpy(c->ch, symbols[lines[i]]);
-            c->fg = textColors[color];
+            c->fg = mix(textColors[color], textColors[C_TEXT], 0.4 * sweepGlow(i % W, i / W));
         }
     }
     memset(lines, 0, W * H);
@@ -776,8 +800,11 @@ static void drawAntenna() {
 }
 
 static void drawTrails() {
-    for (int i = 0; i < viewCols * viewRows * 2; i++) {
-        pixels[i] = baseColor;
+    for (int row = 0; row < viewRows; row++) {
+        for (int x = 0; x < viewCols; x++) {
+            pixels[row * 2 * viewCols + x] = pixels[(row * 2 + 1) * viewCols + x] =
+                mix(baseColor, sweepColor, 0.6 * sweepGlow(x, row + 1));
+        }
     }
     for (int i = 0; i < R.withPos; i++) {
         struct plane *p = &R.planes[i];
@@ -1138,9 +1165,9 @@ static void drawFooter(int64_t now) {
     } else if (now < R.noticeUntil) {
         text(0, y, W, C_TEXT, 0, R.notice);
     } else {
-        text(0, y, W, C_DIM, 0, W >= 112
-                ? "p posición  b brújula  ←→ girar  o orientación  u unidades  +- zoom  a auto  c cobertura  r reiniciar  q salir"
-                : "p posic. b brújula o orient. u unid. +- zoom a auto c cobert. r reinic. q salir");
+        const char *keys = "p posición  b brújula  ←→ girar  o orientar  u unidades  +- zoom  a auto  c alcance  s barrido  r borrar  q salir";
+        text(0, y, W, C_DIM, 0, textWidth(keys) <= W ? keys
+                : "p posic. b brúj. o orient. u unid. +- zoom a auto c alc. s barr. r borr. q salir");
     }
 }
 
@@ -1296,6 +1323,7 @@ static void handleKey(int key) {
             }
             break;
         case 'c': R.hideCoverage = !R.hideCoverage; break;
+        case 's': R.hideSweep = !R.hideSweep; break;
         case 'p': openPrompt(P_POSITION); break;
         case 'b': openPrompt(P_ANTENNA); break;
         case 'r': openPrompt(P_RESET); break;
@@ -1480,10 +1508,11 @@ void radarShow(void) {
     }
 
     int64_t now = mstime();
-    if (!pressed && now < next && next - now <= REFRESH_MS) {
+    if (!pressed && now < next && next - now <= REFRESH_MS) { // also draw if the clock was set back
         return;
     }
-    next = now + REFRESH_MS;
+    next = now + (sweepActive() ? SWEEP_REFRESH_MS : REFRESH_MS);
+    R.sweep = now % SWEEP_MS * 360.0 / SWEEP_MS;
 
     readLogs();
     checkSize();
