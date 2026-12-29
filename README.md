@@ -57,16 +57,19 @@ Receiving beast data (beast_in);
 `--radar` replaces the interactive table with a radar view. You are in the center, the rings show the distance,
 and the purple outline shows how far the antenna has reached in each direction.
 
-To keep receiving when an SSH session ends, run the receiver on its own and open the radar as a separate program:
+```
+make radar
+./radar
+```
 
-```
-./readsb --device-type rtlsdr --gain auto --net --net-bind-address 127.0.0.1 --net-bo-port 30005
-./viewadsb --radar --lat 40.4168 --lon -3.7038 --antenna-heading 120
-```
+`make radar` installs what is missing (Debian, Ubuntu, Raspberry Pi OS, or macOS with Homebrew) and builds with rtl-sdr support.
+`./radar` starts the receiver in the background if needed and opens the radar. The receiver keeps running when you
+close the radar or the SSH session, stop it with `./radar stop`. Its messages are in `radar.log`.
+Options are passed on to the radar: `./radar --lat 40.4168 --lon -3.7038 --antenna-heading 120`
 
 `--antenna-heading` is the direction shown by a compass (magnetic north), append `T` for true north.
-The radar uses 24 bit color if `COLORTERM=truecolor` is set, otherwise 256 colors. SSH usually doesn't pass this variable on,
-in that case start it with `COLORTERM=truecolor ./viewadsb --radar`.
+The radar uses 24 bit color if `COLORTERM=truecolor` is set, otherwise 256 colors. `./radar` sets it for terminals with
+256 colors, use `COLORTERM=no ./radar` if the colors look wrong.
 
 Location and heading can also be entered while the radar is running. The measured reach is not saved to disk.
 

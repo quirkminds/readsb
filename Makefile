@@ -200,6 +200,14 @@ viewadsb: readsb
 	rm -f viewadsb
 	cp readsb viewadsb
 
+# install what is missing, build with rtl-sdr support, then start it with ./radar
+.PHONY: radar
+radar:
+	./radar deps
+	$(MAKE) -B -j$$(getconf _NPROCESSORS_ONLN) RTLSDR=yes
+	./radar stop
+	@echo && echo "Listo, ejecuta: ./radar"
+
 clean:
 	rm -f *.o uat2esnt/*.o oneoff/*.o compat/clock_gettime/*.o compat/clock_nanosleep/*.o compat/apple/*.o readsb viewadsb cprtests crctests oneoff/convert_benchmark
 

@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+#
+# Starts the receiver in the background if it isn't running yet and opens the radar.
+# The receiver keeps running when the radar or the SSH session is closed.
+#
+#   ./radar [viewadsb options]   e.g. ./radar --lat 40.4168 --lon -3.7038 --antenna-heading 120
+#   ./radar stop                 stop the receiver
+#   ./radar deps                 install what is needed to build, used by "make radar"
+
+cd "$(dirname "$0")" || exit 1
+
+PORT=30005
+PID_FILE=.radar.pid # empty when the receiver was stopped
+LOG=radar.log
+
+die() {
+    echo "$*" >&2
+    exit 1
+}
+
+as_root() {
+    if [ "$(id -u)" = 0 ]; then
+        "$@"
+    else
+        sudo "$@"
+    fi
+}
+
+install_deps() {
+    local missing=() p
+    if [ "$(uname)" = Darwin ]; then
+        xcode-select -p >/dev/null 2>&1 || die "Falta el compilador de Apple, instálalo con: xcode-select --install"
+        command -v brew >/dev/null || die "Falta Homebrew, instálalo desde https://brew.sh"
+        command -v pkg-config >/dev/null || missing+=(pkgconf)
+        for p in librtlsdr libusb zstd; do
+            brew list --versions "$p" >/dev/null || missing+=("$p")
+        done
+        if [ ${#missing[@]} -gt 0 ]; then
+            echo "Instalando: ${missing[*]}"
+            brew install "${missing[@]}" || exit 1
+        fi
+    elif command -v apt-get >/dev/null; then
+        for p in build-essential pkg-config libncurses-dev zlib1g-dev libzstd-dev libusb-1.0-0-dev librtlsdr-dev; do
+            dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "ok installed" || missing+=("$p")
+        done
+        if [ ${#missing[@]} -gt 0 ]; then
+            echo "Instalando: ${missing[*]}"
+            as_root apt-get update || exit 1
+            as_root apt-get install -y --no-install-recommends "${missing[@]}" || exit 1
+            # apply the new USB permissions to a receiver that is already plugged in
+            if command -v udevadm >/dev/null; then
+                as_root udevadm control --reload-rules && as_root udevadm trigger --subsystem-match=usb
+            fi
+        fi
+    else
+        echo "No sé instalar paquetes en este sistema. Hacen falta un compilador de C, pkg-config y las" >&2
+        echo "librerías de desarrollo de ncurses, zlib, zstd, libusb y librtlsdr." >&2
+    fi
+    return 0
+}
+
+# process id of the receiver started by this script
+receiver_pid() {
+    local pid
+    pid=$(cat "$PID_FILE" 2>/dev/null)
+    [ -n "$pid" ] && ps -p "$pid" -o args= 2>/dev/null | grep -q "^\./readsb " && echo "$pid"
+}
+
+stop_receiver() {
+    local pid
+    if pid=$(receiver_pid); then
+        kill "$pid"
+        while kill -0 "$pid" 2>/dev/null; do
+            sleep 0.2
+        done
+        : >"$PID_FILE"
+        echo "Receptor parado."
+    fi
+}
+
+port_open() {
+    (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null
+}
+
+start_receiver() {
+    echo "Arrancando el receptor..."
+    # job control gives it a process group of its own, Ctrl-C in the radar must not reach it
+    set -m
+    nohup ./readsb --device-type rtlsdr --gain auto --quiet \
+        --net --net-bind-address 127.0.0.1 --net-bo-port $PORT </dev/null >"$LOG" 2>&1 &
+    local pid=$!
+    set +m
+    echo $pid >"$PID_FILE"
+
+    # the port opens before the USB device does, so check that it stays alive
+    sleep 3
+    if ! kill -0 $pid 2>/dev/null; then
+        : >"$PID_FILE"
+        tail -n 5 "$LOG" >&2
+        echo >&2
+        if grep -q "no supported devices" "$LOG"; then
+            die "No encuentro la antena: comprueba que el receptor USB está conectado."
+        elif grep -qiE "usb_open|usb_claim|error opening" "$LOG"; then
+            die "No puedo abrir el receptor USB: desconéctalo y vuelve a conectarlo. Si sigue igual, ejecuta: sudo usermod -aG plugdev $(id -un) y entra otra vez."
+        fi
+        die "El receptor no ha arrancado, el registro completo está en $PWD/$LOG"
+    fi
+}
+
+case "$1" in
+    deps) install_deps; exit ;;
+    stop) stop_receiver; exit ;;
+esac
+
+[ -x ./viewadsb ] || die "Primero compila el programa: make radar"
+
+# also uses a readsb that was started in another way
+if ! receiver_pid >/dev/null && ! port_open; then
+    start_receiver
+fi
+
+# SSH doesn't pass COLORTERM on
+case "$TERM" in
+    *-256color) export COLORTERM="${COLORTERM:-truecolor}" ;;
+esac
+exec ./viewadsb --radar "$@"
