@@ -65,6 +65,10 @@ make radar
 `make radar` installs what is missing (Debian, Ubuntu, Raspberry Pi OS, or macOS with Homebrew) and builds with rtl-sdr support.
 `./radar` starts the receiver in the background if needed and opens the radar. The receiver keeps running when you
 close the radar or the SSH session, stop it with `./radar stop`. Its messages are in `radar.log`.
+
+To keep the antenna on one computer and watch from others, run `./radar start` on the first one and
+`./radar connect user@host` on the others. Only the received messages go through SSH, the radar is drawn locally.
+
 Options are passed on to the radar: `./radar --lat 40.4168 --lon -3.7038 --antenna-heading 120`
 
 `--antenna-heading` is the direction shown by a compass (magnetic north), append `T` for true north.

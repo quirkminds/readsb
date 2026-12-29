@@ -4,6 +4,9 @@
 # The receiver keeps running when the radar or the SSH session is closed.
 #
 #   ./radar [viewadsb options]   e.g. ./radar --lat 40.4168 --lon -3.7038 --antenna-heading 120
+#   ./radar start                only start the receiver, for the computer with the antenna
+#   ./radar connect [user@]host [viewadsb options]
+#                                show the data of the receiver on another computer, using SSH
 #   ./radar stop                 stop the receiver
 #   ./radar deps                 install what is needed to build, used by "make radar"
 
@@ -79,7 +82,35 @@ stop_receiver() {
 }
 
 port_open() {
-    (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null
+    (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
+
+# also uses a readsb that was started in another way
+ensure_receiver() {
+    if ! receiver_pid >/dev/null && ! port_open $PORT; then
+        start_receiver
+    fi
+}
+
+# only the received messages go through the network, everything is drawn here
+connect() {
+    local port=30105
+    host=$1
+    socket="$HOME/.ssh/radar-$$"
+    [ -n "$host" ] || die "Falta el ordenador de la antena: ./radar connect usuario@servidor"
+    shift
+    while port_open $port; do
+        port=$((port + 1))
+    done
+    echo "Conectando con $host..."
+    # goes to the background after asking for the password
+    ssh -f -N -M -S "$socket" -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 \
+        -L "127.0.0.1:$port:127.0.0.1:$PORT" -- "$host" || die "No he podido conectar con $host por SSH."
+    # also when the window is closed
+    trap 'ssh -S "$socket" -O exit -- "$host" 2>/dev/null' EXIT
+    trap 'exit 1' HUP TERM
+    ./viewadsb --radar --net-connector "127.0.0.1,$port,beast_in" "$@"
+    exit
 }
 
 start_receiver() {
@@ -114,13 +145,15 @@ esac
 
 [ -x ./viewadsb ] || die "Primero compila el programa: make radar"
 
-# also uses a readsb that was started in another way
-if ! receiver_pid >/dev/null && ! port_open; then
-    start_receiver
-fi
-
 # SSH doesn't pass COLORTERM on
 case "$TERM" in
     *-256color) export COLORTERM="${COLORTERM:-truecolor}" ;;
 esac
+
+case "$1" in
+    start) ensure_receiver; echo "El receptor está en marcha."; exit ;;
+    connect) shift; connect "$@" ;;
+esac
+
+ensure_receiver
 exec ./viewadsb --radar "$@"
