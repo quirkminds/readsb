@@ -124,7 +124,7 @@ struct rgb {
 };
 
 static const struct rgb textColors[] = {
-    [C_TEXT] = { 226, 232, 236 }, [C_DIM] = { 128, 142, 150 }, [C_RING] = { 40, 102, 96 }, [C_CROSS] = { 78, 145, 137 },
+    [C_TEXT] = { 226, 232, 236 }, [C_DIM] = { 128, 142, 150 }, [C_RING] = { 58, 138, 129 }, [C_CROSS] = { 78, 145, 137 },
     [C_COVER] = { 190, 156, 255 },
     [C_ANTENNA] = { 255, 208, 80 }, [C_GOOD] = { 98, 214, 140 }, [C_BAD] = { 255, 105, 97 },
     // aircraft
@@ -165,10 +165,9 @@ struct plane {
 
 // one character on screen
 struct cell {
-    char ch[5]; // empty: show the two pixels below
+    char ch[5];
     uint8_t bold;
     uint8_t text; // labels must not be placed on other text
-    uint8_t trail; // shows two pixels, lines must not replace them
     struct rgb fg;
     struct rgb bg;
 };
@@ -206,20 +205,23 @@ static struct {
 //
 // ============================= Canvas ==========================
 //
-// Straight lines, reach and antenna direction are thin lines made of box drawing characters.
-// Rings are made of quadrant blocks, four dots per character, which look round in any size.
-// Trails are painted with square pixels, two per character: the upper half block has
-// the color of the upper pixel and the background that of the lower one.
-// Text goes on top and keeps the colors below it as background.
+// Rings, reach, antenna direction and sweep are drawn on an image with 8 x 8 points per
+// character. Each character then gets the block symbol and the two colors that come closest
+// to its part of the image, which makes the lines look smooth.
+// Trails are Braille dots, the cross uses box drawing characters.
+// Text goes on top and keeps the background without the lines.
 //
 
 static struct cell *cells; // what we want to show
 static struct cell *shown; // what the terminal shows
-static struct rgb *pixels; // radar area, viewCols * viewRows * 2
-static uint8_t *lines; // sides a line leaves the character, bits from enum below
+struct point { struct rgb color; uint8_t alpha; };
+static struct point *image; // lines, 8 x 8 points per character of the radar area
+static uint8_t *stroke; // line being drawn, same size
+static struct rgb *under; // background of each character without lines
+static uint8_t *dots; // Braille dots of the trails
 static int W, H;
 static int viewCols, viewRows; // radar area in characters, starts at row 1 column 0
-static double viewCx, viewCy, viewRad; // in pixels
+static double viewCx, viewCy, viewRad; // unit: one column, half a row
 
 static struct cell *cellAt(int x, int y) {
     return (x < 0 || y < 0 || x >= W || y >= H) ? NULL : &cells[y * W + x];
@@ -252,7 +254,7 @@ static void invert(int x, int y, int len) {
     }
 }
 
-// column and row of a pixel position
+// column and row of a position
 static int colOf(double x) {
     return (int) floor(x);
 }
@@ -666,102 +668,213 @@ static int sweepActive() {
     return !R.hideSweep && R.colors > 8 && Modes.userLocationValid;
 }
 
-// Brightness the sweep leaves on a character, 0 to 1.
+// Degrees since the sweep passed a position
+static double sweepLag(double dx, double dy) {
+    return wrap360(R.sweep - atan2(dx, -dy) * 180 / M_PI);
+}
+
+// Background with the light of the sweep.
 // Only decoration: the antenna doesn't turn, it receives from all directions at once.
-static double sweepGlow(int x, int row) {
-    double dx = x + 0.5 - viewCx;
-    double dy = row * 2 - 1 - viewCy;
+static struct rgb sweepLight(double dx, double dy) {
     if (!sweepActive() || hypot(dx, dy) > viewRad) {
-        return 0;
+        return baseColor;
     }
-    double lag = wrap360(R.sweep - atan2(dx, -dy) * 180 / M_PI);
-    double glow = fmax(0, 1 - lag / SWEEP_TAIL);
-    return round(glow * glow * SWEEP_LEVELS) / SWEEP_LEVELS;
+    double glow = fmax(0, 1 - sweepLag(dx, dy) / SWEEP_TAIL);
+    return mix(baseColor, sweepColor, 0.28 * round(glow * glow * SWEEP_LEVELS) / SWEEP_LEVELS);
 }
 
-enum { UP = 1, RIGHT = 2, DOWN = 4, LEFT = 8 };
-
-static void linkCells(int x0, int y0, int x1, int y1) {
-    int from = x1 > x0 ? RIGHT : x1 < x0 ? LEFT : y1 > y0 ? DOWN : UP;
-    int to = x1 > x0 ? LEFT : x1 < x0 ? RIGHT : y1 > y0 ? UP : DOWN;
-    if (x0 >= 0 && x0 < viewCols && y0 >= 1 && y0 <= viewRows) {
-        lines[y0 * W + x0] |= from;
-    }
-    if (x1 >= 0 && x1 < viewCols && y1 >= 1 && y1 <= viewRows) {
-        lines[y1 * W + x1] |= to;
-    }
-}
-
-// connect all characters between two pixel positions
-static void linePath(double x0, double y0, double x1, double y1) {
-    int steps = (int) ceil(hypot(x1 - x0, y1 - y0) * 4) + 1;
-    int col = colOf(x0);
-    int row = rowOf(y0);
-    for (int i = 1; i <= steps; i++) {
-        int c = colOf(x0 + (x1 - x0) * i / steps);
-        int r = rowOf(y0 + (y1 - y0) * i / steps);
-        if (c != col) {
-            linkCells(col, row, c, row);
-        }
-        if (r != row) {
-            linkCells(c, row, c, r);
-        }
-        col = c;
-        row = r;
-    }
-}
-
-static const char *const boxLines[16] = { "", "│", "─", "╰", "│", "│", "╭", "├", "─", "╯", "─", "┴", "╮", "┤", "┬", "┼" };
-static const char *const asciiLines[16] = { "", "|", "-", "+", "|", "|", "+", "+", "-", "+", "-", "+", "+", "+", "+", "+" };
-
-// show the collected lines, pixels of a trail stay visible
-static void flushLines(const char *const *symbols, int color) {
-    for (int i = W; i < W * (viewRows + 1); i++) {
-        struct cell *c = &cells[i];
-        if (lines[i] && !c->trail) {
-            strcpy(c->ch, symbols[lines[i]]);
-            c->fg = mix(textColors[color], textColors[C_TEXT], 0.25 * sweepGlow(i % W, i / W));
-        }
-    }
-    memset(lines, 0, W * H);
-}
-
-static void drawRings() {
-    // bits: upper left, upper right, lower left, lower right
-    static const char *const quadrants[16] = { "", "▘", "▝", "▀", "▖", "▌", "▞", "▛", "▗", "▚", "▐", "▜", "▄", "▙", "▟", "█" };
-    int midX = (int) lround(viewCx * 2); // in dots, two per column and two per row
-    int midY = (int) lround(viewCy);
-    for (int k = 1; k <= RINGS; k++) {
-        double radius = viewRad * k / RINGS;
-        int steps = (int) ceil(radius * 8);
-        for (int i = 0; i <= steps; i++) {
-            // one quarter, mirrored to get the same shape on all sides
-            double angle = M_PI / 2 * i / steps;
-            int dx = imax(0, (int) ceil(cos(angle) * radius * 2 - 0.01) - 1);
-            int dy = imax(0, (int) ceil(sin(angle) * radius - 0.01) - 1);
-            for (int side = 0; side < 4; side++) {
-                int x = side & 1 ? midX + dx : midX - 1 - dx;
-                int y = side & 2 ? midY + dy : midY - 1 - dy;
-                if (x >= 0 && x < viewCols * 2 && y >= 0 && y < viewRows * 2) {
-                    lines[(y / 2 + 1) * W + x / 2] |= 1 << ((x & 1) + 2 * (y & 1));
-                }
+// add a line to the stroke, overlapping parts don't get darker
+static void strokeLine(double x0, double y0, double x1, double y1, double width) {
+    double margin = width / 2 + 0.125;
+    int left = imax(0, (int) floor((fmin(x0, x1) - margin) * 8));
+    int right = imin(viewCols * 8 - 1, (int) ceil((fmax(x0, x1) + margin) * 8));
+    int top = imax(0, (int) floor((fmin(y0, y1) - margin) * 4));
+    int bottom = imin(viewRows * 8 - 1, (int) ceil((fmax(y0, y1) + margin) * 4));
+    double dx = x1 - x0;
+    double dy = y1 - y0;
+    double len2 = fmax(dx * dx + dy * dy, 1e-9);
+    for (int row = top; row <= bottom; row++) {
+        double y = (row + 0.5) / 4 - y0;
+        for (int col = left; col <= right; col++) {
+            double x = (col + 0.5) / 8 - x0;
+            double t = fmax(0, fmin(1, (x * dx + y * dy) / len2));
+            double cover = (width / 2 - hypot(x - t * dx, y - t * dy)) * 8 + 0.5;
+            if (cover > 0) {
+                uint8_t *s = &stroke[row * viewCols * 8 + col];
+                *s = imax(*s, (int) (255 * fmin(1, cover)));
             }
         }
     }
-    flushLines(quadrants, C_RING);
 }
 
-// The cross stays upright when the radar is rotated, up is then the direction of the antenna
-static void drawCross() {
+// put the stroke on the image
+static void flushStroke(struct rgb color, double opacity) {
+    int count = viewCols * viewRows * 64;
+    for (int i = 0; i < count; i++) {
+        if (stroke[i]) {
+            struct point *p = &image[i];
+            double a = stroke[i] / 255.0 * opacity;
+            double all = a + p->alpha / 255.0 * (1 - a);
+            p->color = mix(p->color, color, a / all);
+            p->alpha = (uint8_t) lround(all * 255);
+        }
+    }
+    memset(stroke, 0, count);
+}
+
+static void drawRings() {
+    for (int k = 1; k <= RINGS; k++) {
+        double radius = viewRad * k / RINGS;
+        for (int i = 0; i < 120; i++) {
+            double a = 2 * M_PI * i / 120;
+            double b = 2 * M_PI * (i + 1) / 120;
+            strokeLine(viewCx + sin(a) * radius, viewCy - cos(a) * radius,
+                    viewCx + sin(b) * radius, viewCy - cos(b) * radius, 0.65);
+        }
+    }
+    flushStroke(textColors[C_RING], 1);
+}
+
+static void drawSweep() {
+    if (sweepActive()) {
+        double rad = toRad(R.sweep);
+        strokeLine(viewCx, viewCy, viewCx + sin(rad) * viewRad, viewCy - cos(rad) * viewRad, 0.35);
+        flushStroke(textColors[C_TEXT], 0.6);
+    }
+}
+
+// Block symbols, bit n is the point at column n % 8, row n / 8.
+// The inverse of each one is covered by swapping the colors.
+static struct { const char *ch; uint64_t points; } blocks[] = {
+    { "▘", 0 }, { "▝", 0 }, { "▀", 0 }, { "▖", 0 }, { "▌", 0 }, { "▞", 0 }, { "▛", 0 },
+    { "▁", 0 }, { "▂", 0 }, { "▃", 0 }, { "▅", 0 }, { "▆", 0 }, { "▇", 0 }, { "▔", 0 },
+    { "▏", 0 }, { "▎", 0 }, { "▍", 0 }, { "▋", 0 }, { "▊", 0 }, { "▉", 0 }, { "▕", 0 } };
+#define BLOCKS ((int) (sizeof(blocks) / sizeof(blocks[0])))
+
+static void initBlocks() {
+    static const int eighths[] = { 1, 2, 3, 5, 6, 7 };
+    for (int i = 0; i < 64; i++) {
+        int x = i % 8;
+        int y = i / 8;
+        uint64_t bit = 1ULL << i;
+        for (int k = 0; k < 7; k++) {
+            blocks[k].points |= ((k + 1) >> ((x > 3) + 2 * (y > 3))) & 1 ? bit : 0;
+        }
+        for (int k = 0; k < 6; k++) {
+            blocks[7 + k].points |= y >= 8 - eighths[k] ? bit : 0;
+            blocks[14 + k].points |= x < eighths[k] ? bit : 0;
+        }
+        blocks[13].points |= y == 0 ? bit : 0;
+        blocks[20].points |= x == 7 ? bit : 0;
+    }
+}
+
+// choose the symbol and colors with the smallest squared difference to the points
+static void fitBlock(struct cell *c, const struct rgb *points) {
+    int64_t all[3] = { 0 };
+    int64_t squares = 0;
+    for (int i = 0; i < 64; i++) {
+        int r = points[i].r, g = points[i].g, b = points[i].b;
+        all[0] += r;
+        all[1] += g;
+        all[2] += b;
+        squares += r * r + g * g + b * b;
+    }
+    c->bg = (struct rgb) { (uint8_t) (all[0] / 64), (uint8_t) (all[1] / 64), (uint8_t) (all[2] / 64) };
+    double best = (squares - (all[0] * all[0] + all[1] * all[1] + all[2] * all[2]) / 64.0) * 0.98;
+    if (best < 100) {
+        return; // one color
+    }
+    for (int k = 0; k < BLOCKS; k++) {
+        int64_t in[3] = { 0 };
+        int n = 0;
+        for (int i = 0; i < 64; i++) {
+            int on = (blocks[k].points >> i) & 1;
+            n += on;
+            in[0] += on * points[i].r;
+            in[1] += on * points[i].g;
+            in[2] += on * points[i].b;
+        }
+        double error = squares;
+        for (int j = 0; j < 3; j++) {
+            double out = all[j] - in[j];
+            error -= (double) in[j] * in[j] / n + out * out / (64 - n);
+        }
+        if (error < best) {
+            best = error;
+            strcpy(c->ch, blocks[k].ch);
+            c->fg = (struct rgb) { (uint8_t) (in[0] / n), (uint8_t) (in[1] / n), (uint8_t) (in[2] / n) };
+            c->bg = (struct rgb) { (uint8_t) ((all[0] - in[0]) / (64 - n)), (uint8_t) ((all[1] - in[1]) / (64 - n)),
+                (uint8_t) ((all[2] - in[2]) / (64 - n)) };
+        }
+    }
+}
+
+// Without 24 bit color a mix of two colors can look like neither of them, use one that is there
+static struct rgb nearestPoint(struct rgb color, const struct rgb *points) {
+    struct rgb best = color;
+    int bestDiff = INT_MAX;
+    for (int i = 0; i < 64; i++) {
+        int r = points[i].r - color.r, g = points[i].g - color.g, b = points[i].b - color.b;
+        int diff = r * r + g * g + b * b;
+        if (diff < bestDiff) {
+            bestDiff = diff;
+            best = points[i];
+        }
+    }
+    return best;
+}
+
+static void imageToCells() {
+    int smooth = R.colors > 256;
     int midX = colOf(viewCx);
     int midY = rowOf(viewCy);
-    for (int x = colOf(viewCx - viewRad); x <= colOf(viewCx + viewRad); x++) {
-        lines[midY * W + x] |= LEFT | RIGHT;
+    for (int row = 0; row < viewRows; row++) {
+        for (int x = 0; x < viewCols; x++) {
+            struct cell *c = &cells[(row + 1) * W + x];
+            double dx = x + 0.5 - viewCx;
+            double dy = row * 2 + 1 - viewCy;
+            double dist = hypot(dx, dy);
+            struct rgb bg = under[(row + 1) * W + x] = sweepLight(dx, dy);
+            c->bg = bg;
+
+            const struct point *from = &image[(row * viewCols * 8 + x) * 8];
+            int cover = 0;
+            for (int i = 0; i < 64; i++) {
+                cover += from[i / 8 * viewCols * 8 + i % 8].alpha;
+            }
+            // the light starts or ends within this character
+            int edge = 0;
+            if (sweepActive() && dist < viewRad + 1.5) {
+                double lag = sweepLag(dx, dy);
+                double size = dist < 1.5 ? 360 : 1.5 / dist * 180 / M_PI;
+                edge = dist > viewRad - 1.5 || lag < size || lag > 360 - size;
+            }
+            if (cover || edge) {
+                struct rgb points[64];
+                for (int i = 0; i < 64; i++) {
+                    const struct point *p = &from[i / 8 * viewCols * 8 + i % 8];
+                    if (edge) {
+                        bg = sweepLight(x + (i % 8 + 0.5) / 8 - viewCx, row * 2 + (i / 8 + 0.5) / 4 - viewCy);
+                    }
+                    points[i] = mix(bg, p->color, smooth ? p->alpha / 255.0 : p->alpha > 127);
+                }
+                fitBlock(c, points);
+                if (!smooth) {
+                    c->fg = nearestPoint(c->fg, points);
+                    c->bg = nearestPoint(c->bg, points);
+                }
+            }
+
+            // The cross stays upright when the radar is rotated, up is then the direction of the antenna.
+            // A line that only touches the character does not interrupt it.
+            if ((x == midX || row + 1 == midY) && dist < viewRad && cover < 64 * 255 / 5) {
+                c->bg = under[(row + 1) * W + x];
+                strcpy(c->ch, x != midX ? (R.utf8 ? "─" : "-") : row + 1 != midY ? (R.utf8 ? "│" : "|") : (R.utf8 ? "┼" : "+"));
+                c->fg = textColors[C_CROSS];
+            }
+        }
     }
-    for (int y = rowOf(viewCy - viewRad); y <= rowOf(viewCy + viewRad); y++) {
-        lines[y * W + midX] |= UP | DOWN;
-    }
-    flushLines(R.utf8 ? boxLines : asciiLines, C_CROSS);
 }
 
 static void drawCoverage() {
@@ -778,59 +891,64 @@ static void drawCoverage() {
             continue;
         }
         double x0, y0, x1, y1;
-        double from = i * COV_BIN - 0.5;
-        project(from, dist, &x0, &y0);
-        project(from + COV_BIN, dist, &x1, &y1);
-        linePath(x0, y0, x1, y1);
+        double middle = (i + 0.5) * COV_BIN - 0.5;
         if (next > 0) {
-            project(from + COV_BIN, next, &x0, &y0);
-            linePath(x1, y1, x0, y0);
+            project(middle, dist, &x0, &y0);
+            project(middle + COV_BIN, next, &x1, &y1);
+        } else {
+            project(middle - COV_BIN / 2.0, dist, &x0, &y0);
+            project(middle + COV_BIN / 2.0, dist, &x1, &y1);
         }
+        strokeLine(x0, y0, x1, y1, 0.35);
     }
-    flushLines(R.utf8 ? boxLines : asciiLines, C_COVER);
+    flushStroke(textColors[C_COVER], 0.8);
 }
 
 static void drawAntenna() {
     if (antenna.set) {
         double x, y;
         project(antennaTrue(), viewRange(), &x, &y);
-        linePath(viewCx, viewCy, x, y);
-        flushLines(R.utf8 ? boxLines : asciiLines, C_ANTENNA);
+        strokeLine(viewCx, viewCy, x, y, 0.4);
+        flushStroke(textColors[C_ANTENNA], 0.9);
     }
 }
 
 static void drawTrails() {
-    for (int row = 0; row < viewRows; row++) {
-        for (int x = 0; x < viewCols; x++) {
-            pixels[row * 2 * viewCols + x] = pixels[(row * 2 + 1) * viewCols + x] =
-                mix(baseColor, sweepColor, 0.28 * sweepGlow(x, row + 1));
-        }
-    }
+    static const uint8_t bits[4][2] = { { 0x01, 0x08 }, { 0x02, 0x10 }, { 0x04, 0x20 }, { 0x40, 0x80 } };
+    memset(dots, 0, W * H);
     for (int i = 0; i < R.withPos; i++) {
         struct plane *p = &R.planes[i];
         struct track *t = p->track;
         double x1, y1;
         project(p->brg, p->dist, &x1, &y1);
-        int lastPixel = -1;
+        int lastCell = -1;
         double length = 0;
         double fadeOut = viewRad * 0.45;
         for (int k = t->points - 1; k >= 0 && length < fadeOut; k--) {
             double x0, y0;
             project(t->trail[k].brg, t->trail[k].dist, &x0, &y0);
             double len = hypot(x1 - x0, y1 - y0);
-            int steps = (int) ceil(len * 2) + 1;
+            int steps = (int) ceil(len * 4) + 1;
             for (int s = 0; s < steps; s++) {
                 double x = x1 + (x0 - x1) * s / steps;
                 double y = y1 + (y0 - y1) * s / steps;
-                double alpha = 0.7 * (1 - (length + len * s / steps) / fadeOut);
+                double alpha = 1 - (length + len * s / steps) / fadeOut;
                 if (alpha <= 0 || hypot(x - viewCx, y - viewCy) > viewRad) {
                     break;
                 }
-                int pixel = (int) y * viewCols + (int) x;
-                if (pixel != lastPixel) {
-                    pixels[pixel] = mix(pixels[pixel], textColors[p->color], alpha);
-                    lastPixel = pixel;
+                int at = rowOf(y) * W + colOf(x);
+                struct cell *c = &cells[at];
+                if (at != lastCell) {
+                    c->bg = under[at];
+                    c->fg = mix(c->bg, textColors[p->color], alpha);
+                    lastCell = at;
                 }
+                dots[at] |= bits[(int) (y * 2) & 3][(int) (x * 2) & 1];
+                // U+2800 plus the dots
+                c->ch[0] = (char) 0xe2;
+                c->ch[1] = (char) (0xa0 | dots[at] >> 6);
+                c->ch[2] = (char) (0x80 | (dots[at] & 0x3f));
+                c->ch[3] = 0;
             }
             length += len;
             x1 = x0;
@@ -839,35 +957,16 @@ static void drawTrails() {
     }
 }
 
-static void pixelsToCells() {
-    for (int row = 0; row < viewRows; row++) {
-        for (int x = 0; x < viewCols; x++) {
-            struct cell *c = &cells[(row + 1) * W + x];
-            struct rgb top = pixels[row * 2 * viewCols + x];
-            struct rgb bottom = pixels[(row * 2 + 1) * viewCols + x];
-            if (R.utf8 && !sameColor(top, bottom)) {
-                strcpy(c->ch, "▀");
-                c->trail = 1;
-                c->fg = top;
-                c->bg = bottom;
-            } else {
-                c->bg = mix(top, bottom, 0.5);
-            }
-        }
-    }
-}
-
-// Text on the radar: the background is the average of both pixels
+// Text on the radar, without the lines below it
 static void radarText(int x, int y, int color, int bold, const char *s) {
-    int end = x + textWidth(s);
-    for (int i = imax(0, x); i < end && i < viewCols; i++) {
-        if (y >= 1 && y <= viewRows) {
-            cells[y * W + i].bg = mix(pixels[(y - 1) * 2 * viewCols + i], pixels[((y - 1) * 2 + 1) * viewCols + i], 0.5);
-        }
+    if (y < 1 || y > viewRows) {
+        return;
     }
-    if (y >= 1 && y <= viewRows) {
-        text(x, y, viewCols, color, bold, s);
+    int end = imin(viewCols, x + textWidth(s));
+    for (int i = imax(0, x); i < end; i++) {
+        cells[y * W + i].bg = under[y * W + i];
     }
+    text(x, y, viewCols, color, bold, s);
 }
 
 static void drawScale() {
@@ -900,10 +999,10 @@ static int labelFits(int x, int y, int len) {
     return 1;
 }
 
-// keep lines from touching a label
+// keep the cross from touching a label
 static void clearLine(int x, int y) {
     struct cell *c = x < viewCols ? cellAt(x, y) : NULL;
-    if (c && !c->text && !c->trail) {
+    if (c && !strcmp(c->ch, "─")) {
         memset(c->ch, 0, sizeof(c->ch));
     }
 }
@@ -956,7 +1055,7 @@ static void drawPlanes() {
 static void drawRadar() {
     viewCx = viewCols / 2 + 0.5;
     viewCy = viewRows + (viewRows % 2 ? 0 : 1); // the middle of a character
-    viewRad = fmin(viewCx, viewCy) - 1.5;
+    viewRad = fmin(fmin(viewCx, viewCols - viewCx), fmin(viewCy, viewRows * 2 - viewCy)) - 0.5;
 
     if (!Modes.userLocationValid) {
         const char *s = "Pulsa p y escribe tu posición";
@@ -964,14 +1063,15 @@ static void drawRadar() {
         return;
     }
     fitZoom();
-    drawTrails();
-    pixelsToCells();
-    drawCross();
+    memset(image, 0, sizeof(struct point) * viewCols * viewRows * 64);
     drawRings();
     if (!R.hideCoverage) {
         drawCoverage();
     }
     drawAntenna();
+    drawSweep();
+    imageToCells();
+    drawTrails();
     drawScale();
     radarText(colOf(viewCx), rowOf(viewCy), C_TEXT, 1, "◉");
     drawPlanes();
@@ -1452,6 +1552,7 @@ void radarInit(void) {
     set_escdelay(50);
     curs_set(0);
     initColors();
+    initBlocks();
     refresh();
     R.active = 1;
     atexit(radarCleanup); // restore the terminal on every way out
@@ -1467,8 +1568,10 @@ void radarCleanup(void) {
     releaseLogs();
     sfree(cells);
     sfree(shown);
-    sfree(pixels);
-    sfree(lines);
+    sfree(image);
+    sfree(stroke);
+    sfree(under);
+    sfree(dots);
 }
 
 // readsb ignores SIGWINCH, so ask for the size
@@ -1485,12 +1588,16 @@ static void checkSize() {
         H = LINES;
         sfree(cells);
         sfree(shown);
-        sfree(pixels);
-        sfree(lines);
+        sfree(image);
+        sfree(stroke);
+        sfree(under);
+        sfree(dots);
         cells = cmCalloc(sizeof(struct cell) * W * H);
         shown = cmCalloc(sizeof(struct cell) * W * H); // nothing shown yet, draws everything
-        pixels = cmCalloc(sizeof(struct rgb) * W * H * 2);
-        lines = cmCalloc(W * H);
+        image = cmCalloc(sizeof(struct point) * W * H * 64);
+        stroke = cmCalloc(W * H * 64);
+        under = cmCalloc(sizeof(struct rgb) * W * H);
+        dots = cmCalloc(W * H);
     }
 }
 
