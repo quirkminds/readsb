@@ -92,9 +92,18 @@ ensure_receiver() {
     fi
 }
 
+# opens the connection in the background, takes extra ssh options.
+# A lost connection is noticed after 15 seconds
+open_tunnel() {
+    ssh -f -N -M -S "$socket" -o ExitOnForwardFailure=yes -o ConnectTimeout=10 \
+        -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "$@" \
+        -L "127.0.0.1:$port:127.0.0.1:$PORT" -- "$host"
+}
+
 # only the received messages go through the network, everything is drawn here
 connect() {
-    local port=30105
+    local has_key=1
+    port=30105
     host=$1
     socket="$HOME/.ssh/radar-$$"
     [ -n "$host" ] || die "Falta el ordenador de la antena: ./radar connect usuario@servidor"
@@ -103,16 +112,24 @@ connect() {
         port=$((port + 1))
     done
     echo "Conectando con $host..."
-    # goes to the background after asking for the password
-    ssh -f -N -M -S "$socket" -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 \
-        -L "127.0.0.1:$port:127.0.0.1:$PORT" -- "$host" || die "No he podido conectar con $host por SSH."
-    # close the connection when the radar ends, also if the window was closed.
+    if ! open_tunnel -o BatchMode=yes 2>/dev/null; then
+        has_key=
+        echo "Si entras con contraseña, el radar no podrá volver a conectar solo tras un corte o una suspensión."
+        echo "Para que pueda, configura una vez el acceso con clave: ssh-copy-id $host"
+        open_tunnel || die "No he podido conectar con $host por SSH."
+    fi
+    # open the connection again when it was lost, for example because this computer was asleep.
+    # Nobody can type a password then, the radar is using the terminal.
+    # Close the connection when the radar ends, also if the window was closed.
     # exec keeps the process id, job control keeps Ctrl-C away from the loop
     set -m
     (
         trap '' HUP
         while kill -0 $$ 2>/dev/null; do
             sleep 1
+            if [ -n "$has_key" ] && ! ssh -S "$socket" -O check -- "$host"; then
+                open_tunnel -o BatchMode=yes || sleep 4
+            fi
         done
         ssh -S "$socket" -O exit -- "$host"
     ) </dev/null >/dev/null 2>&1 &

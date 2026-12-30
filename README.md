@@ -68,6 +68,8 @@ close the radar or the SSH session, stop it with `./radar stop`. Its messages ar
 
 To keep the antenna on one computer and watch from others, run `./radar start` on the first one and
 `./radar connect user@host` on the others. Only the received messages go through SSH, the radar is drawn locally.
+With SSH keys (`ssh-copy-id user@host`) it connects again by itself after the network was lost or the computer was asleep,
+this is not possible with a password.
 
 Options are passed on to the radar: `./radar --lat 40.4168 --lon -3.7038 --antenna-heading 120`
 
