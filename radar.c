@@ -183,10 +183,10 @@ static struct {
     int antennaUp;
     int hideCoverage;
     int hideSweep;
-    // Private view, for photos. Hiding the coordinates is not enough: with the identity or the exact movement
-    // of a few aircraft and where they are seen from here, the location can be calculated.
+    // Private view, for photos. Hiding the coordinates is not enough: with the identity of a few aircraft
+    // and where they are seen from here, the location can be calculated. Exact values would give them away.
     int private;
-    double privateTurn, privateBend; // the picture is turned, mirrored and stretched
+    int privateTurn; // the picture is mirrored and turned, 0: not chosen yet
     double sweep; // degrees on screen
     int autoZoom;
     int step; // index into ringSteps
@@ -674,8 +674,7 @@ static double screenAngle(double brg) {
 
 static void project(double brg, double dist, double *x, double *y) {
     double rad = toRad(screenAngle(brg));
-    double r = dist / viewRange();
-    r = (R.private ? pow(r, R.privateBend) : r) * viewRad;
+    double r = dist / viewRange() * viewRad;
     *x = viewCx + sin(rad) * r;
     *y = viewCy - cos(rad) * r;
 }
@@ -1072,7 +1071,7 @@ static void radarText(int x, int y, int color, int bold, const char *s) {
 
 static void drawScale() {
     char buf[32];
-    for (int k = 1; k <= RINGS && !R.private; k++) {
+    for (int k = 1; k <= RINGS; k++) {
         snprintf(buf, sizeof(buf), "%d%s%s", ringSteps[R.step] * k, k == RINGS ? " " : "", k == RINGS ? unitSets[R.units].dist : "");
         radarText(colOf(viewCx) + 2, rowOf(viewCy - viewRad * k / RINGS + 0.5), C_DIM, 0, buf);
     }
@@ -1118,6 +1117,20 @@ static int placePlane(struct plane *p, int *x, int *y) {
     return outside;
 }
 
+// values of an aircraft are rounded in the private view
+static double roundPrivate(double value, double step) {
+    return R.private ? fmax(1, round(value / step)) * step : value;
+}
+static double shownDist(double metres, const struct units *u) {
+    return roundPrivate(metres / u->distM, 5);
+}
+static double shownAlt(double metres, const struct units *u) {
+    return roundPrivate(metres / u->altM, u->altM == 1 ? 500 : 1000);
+}
+static double shownSpeed(double speed, const struct units *u) {
+    return roundPrivate(speed / u->speedMs, 50);
+}
+
 static const char *planeName(struct plane *p) {
     static char buf[24];
     if (!R.private) {
@@ -1154,8 +1167,8 @@ static void drawPlanes() {
         struct plane *p = &R.planes[i];
         int cx, cy;
         char label[32];
-        if (placePlane(p, &cx, &cy) && !R.private) {
-            snprintf(label, sizeof(label), "%s %.0f %s", p->name, p->dist / unitSets[R.units].distM, unitSets[R.units].dist);
+        if (placePlane(p, &cx, &cy)) {
+            snprintf(label, sizeof(label), "%s %.0f %s", planeName(p), shownDist(p->dist, &unitSets[R.units]), unitSets[R.units].dist);
         } else {
             snprintf(label, sizeof(label), "%s", planeName(p));
         }
@@ -1294,20 +1307,15 @@ static void drawList(int x, int y, int rows) {
         struct plane *p = &R.planes[i];
         char dist[16] = "-", alt[16] = "-", speed[16] = "-";
         if (p->hasPos) {
-            snprintf(dist, sizeof(dist), "%.1f", p->dist / u->distM);
+            snprintf(dist, sizeof(dist), "%.*f", R.private ? 0 : 1, shownDist(p->dist, u));
         }
         if (p->ground) {
             snprintf(alt, sizeof(alt), "suelo");
         } else if (p->hasAlt) {
-            snprintf(alt, sizeof(alt), "%.0f", p->alt / u->altM);
+            snprintf(alt, sizeof(alt), "%.0f", shownAlt(p->alt, u));
         }
         if (p->hasSpeed) {
-            snprintf(speed, sizeof(speed), "%.0f", p->speed / u->speedMs);
-        }
-        if (R.private) {
-            strcpy(dist, "---");
-            strcpy(alt, "---");
-            strcpy(speed, "---");
+            snprintf(speed, sizeof(speed), "%.0f", shownSpeed(p->speed, u));
         }
         int row = y + i - first;
         if (i == sel) {
@@ -1329,6 +1337,27 @@ static void drawList(int x, int y, int rows) {
 
 static void drawDetail(int x, int y, struct plane *p) {
     const struct units *u = &unitSets[R.units];
+    if (R.private) {
+        // no direction, heading or climb rate
+        text(x, y, W, p->color, 1, planeName(p));
+        static const char *names[] = { "Distancia", "Altitud", "Velocidad", "Señal" };
+        for (int i = 0; i < 4; i++) {
+            text(x, y + 1 + i, W, C_DIM, 0, names[i]);
+        }
+        if (p->hasPos) {
+            textf(x + 11, y + 1, W, C_TEXT, 0, "unos %.0f %s", shownDist(p->dist, u), u->dist);
+        }
+        if (p->ground) {
+            text(x + 11, y + 2, W, C_TEXT, 0, "En tierra");
+        } else if (p->hasAlt) {
+            textf(x + 11, y + 2, W, C_TEXT, 0, "unos %.0f %s", shownAlt(p->alt, u), u->alt);
+        }
+        if (p->hasSpeed) {
+            textf(x + 11, y + 3, W, C_TEXT, 0, "unos %.0f %s", shownSpeed(p->speed, u), u->speed);
+        }
+        textf(x + 11, y + 4, W, C_TEXT, 0, "%.1f dBFS", p->rssi);
+        return;
+    }
     const struct units *o = &unitSets[R.units == 1 ? 0 : 1]; // conversion shown next to it
     int v = x + 11;
 
@@ -1376,7 +1405,7 @@ static void drawPanel(int x) {
     drawReach(x, 4);
     int listTop = 9;
     int sel = selectedIndex();
-    if (sel >= 0 && !R.private && bottom - listTop >= 12) {
+    if (sel >= 0 && bottom - listTop >= 12) {
         drawDetail(x, bottom - 8, &R.planes[sel]);
         bottom -= 9;
     }
@@ -1394,7 +1423,7 @@ static void drawHeader() {
     fillRow(0, 0, W, barColor);
     if (R.private) {
         x = text(x, 0, W, C_TEXT, 1, "Vista privada");
-        text(x + 3, 0, W, C_DIM, 0, "ubicación oculta, dibujo alterado");
+        text(x + 3, 0, W, C_DIM, 0, "sin ubicación ni vuelos, valores redondeados, dibujo girado");
         return;
     }
     if (Modes.userLocationValid) {
@@ -1567,10 +1596,8 @@ static void turnAntenna(int delta) {
 }
 
 static void togglePrivate() {
-    if (R.privateBend == 0) {
-        // the same for the whole session, comparing photos must not help
-        R.privateTurn = random() % 360;
-        R.privateBend = random() % 2 ? 0.65 + random() % 16 / 100.0 : 1.25 + random() % 31 / 100.0;
+    if (R.privateTurn == 0) {
+        R.privateTurn = 1 + random() % 359; // the same for the whole session
     }
     R.private = !R.private;
     if (R.private) {
