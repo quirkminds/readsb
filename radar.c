@@ -183,6 +183,10 @@ static struct {
     int antennaUp;
     int hideCoverage;
     int hideSweep;
+    // Private view, for photos. Hiding the coordinates is not enough: with the identity or the exact movement
+    // of a few aircraft and where they are seen from here, the location can be calculated.
+    int private;
+    double privateTurn, privateBend; // the picture is turned, mirrored and stretched
     double sweep; // degrees on screen
     int autoZoom;
     int step; // index into ringSteps
@@ -663,9 +667,15 @@ static double viewRange() { // metres at the outer ring
     return (double) RINGS * ringSteps[R.step] * unitSets[R.units].distM;
 }
 
+// direction on screen, clockwise from the top
+static double screenAngle(double brg) {
+    return wrap360(R.private ? R.privateTurn - brg : brg - viewRotation());
+}
+
 static void project(double brg, double dist, double *x, double *y) {
-    double rad = toRad(brg - viewRotation());
-    double r = dist / viewRange() * viewRad;
+    double rad = toRad(screenAngle(brg));
+    double r = dist / viewRange();
+    r = (R.private ? pow(r, R.privateBend) : r) * viewRad;
     *x = viewCx + sin(rad) * r;
     *y = viewCy - cos(rad) * r;
 }
@@ -1062,13 +1072,13 @@ static void radarText(int x, int y, int color, int bold, const char *s) {
 
 static void drawScale() {
     char buf[32];
-    for (int k = 1; k <= RINGS; k++) {
+    for (int k = 1; k <= RINGS && !R.private; k++) {
         snprintf(buf, sizeof(buf), "%d%s%s", ringSteps[R.step] * k, k == RINGS ? " " : "", k == RINGS ? unitSets[R.units].dist : "");
         radarText(colOf(viewCx) + 2, rowOf(viewCy - viewRad * k / RINGS + 0.5), C_DIM, 0, buf);
     }
     static const char *names[] = { "N", "E", "S", "O" };
     double x, y;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 4 && !R.private; i++) {
         project(i * 90, viewRange() * (1 - 0.5 / viewRad), &x, &y);
         radarText(colOf(x), rowOf(y), C_TEXT, 1, names[i]);
     }
@@ -1108,6 +1118,15 @@ static int placePlane(struct plane *p, int *x, int *y) {
     return outside;
 }
 
+static const char *planeName(struct plane *p) {
+    static char buf[24];
+    if (!R.private) {
+        return p->name;
+    }
+    snprintf(buf, sizeof(buf), "Avión %d", (int) (p->track - tracks) + 1);
+    return buf;
+}
+
 static void drawPlanes() {
     static const char *arrows[] = { "↑", "↗", "→", "↘", "↓", "↙", "←", "↖" };
     // symbols first, labels use the space that is left
@@ -1118,7 +1137,7 @@ static void drawPlanes() {
         const char *symbol = "●";
         if (outside || (p->hasTrack && !p->ground)) {
             // outside of the view: where it is, not where it flies to
-            symbol = arrows[(int) lround(wrap360((outside ? p->brg : p->heading) - viewRotation()) / 45) % 8];
+            symbol = arrows[(int) lround(screenAngle(outside ? p->brg : p->heading) / 45) % 8];
         }
         radarText(x, y, p->color, 1, symbol);
         if (!outside) {
@@ -1135,12 +1154,12 @@ static void drawPlanes() {
         struct plane *p = &R.planes[i];
         int cx, cy;
         char label[32];
-        if (placePlane(p, &cx, &cy)) {
+        if (placePlane(p, &cx, &cy) && !R.private) {
             snprintf(label, sizeof(label), "%s %.0f %s", p->name, p->dist / unitSets[R.units].distM, unitSets[R.units].dist);
         } else {
-            snprintf(label, sizeof(label), "%s", p->name);
+            snprintf(label, sizeof(label), "%s", planeName(p));
         }
-        int len = (int) strlen(label);
+        int len = textWidth(label);
         int spots[][2] = { { cx + 2, cy }, { cx - len - 1, cy }, { cx - len / 2, cy - 1 }, { cx - len / 2, cy + 1 } };
         for (int s = 0; s < 4; s++) {
             if (labelFits(spots[s][0], spots[s][1], len)) {
@@ -1170,7 +1189,7 @@ static void drawRadar() {
 
     // the lines rarely change
     uint64_t key = 14695981039346656037ULL;
-    double parts[] = { viewCols, viewRows, viewRange(), viewRotation(), R.hideCoverage, antenna.set, antenna.set ? antennaTrue() : 0 };
+    double parts[] = { viewCols, viewRows, viewRange(), viewRotation(), R.private, R.hideCoverage, antenna.set, antenna.set ? antennaTrue() : 0 };
     for (size_t i = 0; i < sizeof(parts); i++) {
         key = (key ^ ((uint8_t *) parts)[i]) * 1099511628211ULL;
     }
@@ -1215,7 +1234,11 @@ static void drawConnection(int x, int y) {
     for (int i = 0; i < Modes.net_connectors_count; i++) {
         struct net_connector *con = &Modes.net_connectors[i];
         if (!con->connected) {
-            textf(x, y, W, C_BAD, 1, "Sin conexión: %s:%s", con->address, con->port);
+            if (R.private) {
+                text(x, y, W, C_BAD, 1, "Sin conexión");
+            } else {
+                textf(x, y, W, C_BAD, 1, "Sin conexión: %s:%s", con->address, con->port);
+            }
             return;
         }
     }
@@ -1225,6 +1248,13 @@ static void drawConnection(int x, int y) {
 static void drawReach(int x, int y) {
     const struct units *u = &unitSets[R.units];
     text(x, y, W, C_COVER, 1, "Alcance máximo");
+    if (R.private) {
+        int tens = (int) (R.recDist / u->distM / 10) * 10;
+        if (tens > 0) {
+            textf(x, y + 1, W, C_TEXT, 1, "Más de %d %s", tens, u->dist);
+        }
+        return;
+    }
     if (R.recDist > 0) {
         textf(x, y + 1, W, C_TEXT, 1, "%.1f %s a %d°  %s", R.recDist / u->distM, u->dist, showDeg(R.recBrg), R.recName);
     } else {
@@ -1274,12 +1304,18 @@ static void drawList(int x, int y, int rows) {
         if (p->hasSpeed) {
             snprintf(speed, sizeof(speed), "%.0f", p->speed / u->speedMs);
         }
+        if (R.private) {
+            strcpy(dist, "---");
+            strcpy(alt, "---");
+            strcpy(speed, "---");
+        }
         int row = y + i - first;
         if (i == sel) {
             fillRow(x - 1, row, W, selectColor);
         }
         text(x, row, W, p->color, 1, "●");
-        int end = textf(x + 2, row, W, p->color, i == sel, "%-8s", p->name);
+        int end = textf(x + 2, row, W, p->color, i == sel, "%s", planeName(p));
+        end = imax(end, x + 10);
         end = textf(end, row, W, C_TEXT, 0, "%7s%7s", dist, alt);
         if (wide) {
             end = textf(end, row, W, C_TEXT, 0, "%7s", speed);
@@ -1340,7 +1376,7 @@ static void drawPanel(int x) {
     drawReach(x, 4);
     int listTop = 9;
     int sel = selectedIndex();
-    if (sel >= 0 && bottom - listTop >= 12) {
+    if (sel >= 0 && !R.private && bottom - listTop >= 12) {
         drawDetail(x, bottom - 8, &R.planes[sel]);
         bottom -= 9;
     }
@@ -1356,6 +1392,11 @@ static void drawPanel(int x) {
 static void drawHeader() {
     int x = 1;
     fillRow(0, 0, W, barColor);
+    if (R.private) {
+        x = text(x, 0, W, C_TEXT, 1, "Vista privada");
+        text(x + 3, 0, W, C_DIM, 0, "ubicación oculta, dibujo alterado");
+        return;
+    }
     if (Modes.userLocationValid) {
         x = textf(x, 0, W, C_TEXT, 1, "%.4f, %.4f", Modes.fUserLat, Modes.fUserLon);
     } else {
@@ -1390,17 +1431,20 @@ static void drawFooter(int64_t now) {
         "¿Borrar el alcance medido? s/n " };
     if (R.prompt) {
         int x = text(0, y, W, C_ANTENNA, 1, prompts[R.prompt]);
-        x = text(x, y, W, C_TEXT, 1, R.input);
+        for (const char *c = R.input; *c && R.private; c++) {
+            x = text(x, y, W, C_TEXT, 1, "*");
+        }
+        x = R.private ? x : text(x, y, W, C_TEXT, 1, R.input);
         text(x, y, W, C_TEXT, 0, "_");
         if (now < R.noticeUntil && x + 4 < W) {
             text(x + 3, y, W, C_BAD, 0, R.notice);
         }
-    } else if (now < R.noticeUntil) {
+    } else if (now < R.noticeUntil && !R.private) { // can contain addresses
         text(0, y, W, C_TEXT, 0, R.notice);
     } else {
-        const char *keys = "p posición  b brújula  ←→ girar  o orientar  u unidades  +- zoom  a auto  c alcance  s barrido  r borrar  q salir";
+        const char *keys = "p posición  b brújula  ←→ girar  o orientar  u unidades  +- zoom  a auto  c alcance  s barrido  r borrar  x ocultar  q salir";
         text(0, y, W, C_DIM, 0, textWidth(keys) <= W ? keys
-                : "p posic. b brúj. o orient. u unid. +- zoom a auto c alc. s barr. r borr. q salir");
+                : "x ocultar p posic. b brúj. o ori. u unid. +- zoom a auto c alc. s barr. q salir");
     }
 }
 
@@ -1522,6 +1566,20 @@ static void turnAntenna(int delta) {
     antenna.deg = wrap360(antenna.deg + delta);
 }
 
+static void togglePrivate() {
+    if (R.privateBend == 0) {
+        // the same for the whole session, comparing photos must not help
+        R.privateTurn = random() % 360;
+        R.privateBend = random() % 2 ? 0.65 + random() % 16 / 100.0 : 1.25 + random() % 31 / 100.0;
+    }
+    R.private = !R.private;
+    if (R.private) {
+        // window title: Terminal can show the folder and user there
+        static const char title[] = "\033]7;\007\033]0;Radar\007";
+        writeAll(title, sizeof(title) - 1);
+    }
+}
+
 static void handleKey(int key) {
     if (R.prompt) {
         promptKey(key);
@@ -1557,6 +1615,7 @@ static void handleKey(int key) {
             break;
         case 'c': R.hideCoverage = !R.hideCoverage; break;
         case 's': R.hideSweep = !R.hideSweep; break;
+        case 'x': togglePrivate(); break;
         case 'p': openPrompt(P_POSITION); break;
         case 'b': openPrompt(P_ANTENNA); break;
         case 'r': openPrompt(P_RESET); break;

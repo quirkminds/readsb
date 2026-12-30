@@ -89,6 +89,7 @@ Location and heading can also be entered while the radar is running. The measure
 | `c` | show or hide the reach outline |
 | `s` | show or hide the turning sweep, it is only decoration |
 | `r` | measure the reach from zero |
+| `x` | private view for photos: hides location, distances, identity and movement of aircraft, and alters the drawing |
 | `q` | quit |
 
 ### BeastReduce output
